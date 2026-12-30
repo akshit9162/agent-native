@@ -366,4 +366,48 @@ describe("SvelteKit, Nuxt/Nitro, Next split & Pages Router, and WebMCP adapters"
       await registeredTools[0]?.execute({ text: "browser-agent" }),
     ).toEqual({ echoed: "browser-agent" });
   });
+
+  it("registers WebMCP tools on document.modelContext and unregisters them when the signal aborts", async () => {
+    const actions = createSampleRegistry();
+    const tools = new Map<string, unknown>();
+    const modelContext = {
+      registerTool: (
+        tool: { name: string },
+        options?: { signal?: AbortSignal },
+      ) => {
+        if (tools.has(tool.name)) {
+          throw new Error(`Duplicate tool name: ${tool.name}`);
+        }
+        tools.set(tool.name, tool);
+        options?.signal?.addEventListener("abort", () =>
+          tools.delete(tool.name),
+        );
+      },
+    };
+    vi.stubGlobal("navigator", {});
+    vi.stubGlobal("document", { modelContext });
+
+    try {
+      const first = new AbortController();
+      const r1 = await registerWebMcpTools({
+        include: ["greet"],
+        metadata: actions.describe(),
+        signal: first.signal,
+      });
+      expect(r1.registered).toEqual(["greet"]);
+      expect([...tools.keys()]).toEqual(["greet"]);
+
+      first.abort();
+      expect(tools.size).toBe(0);
+
+      const r2 = await registerWebMcpTools({
+        include: ["greet"],
+        metadata: actions.describe(),
+        signal: new AbortController().signal,
+      });
+      expect(r2.registered).toEqual(["greet"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

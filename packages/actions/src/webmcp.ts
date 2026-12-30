@@ -2,21 +2,40 @@ import { createActionClient, type ActionClient } from "./client.js";
 import type { ActionMetadataSummary } from "./types.js";
 
 interface BrowserModelContext {
-  registerTool?: (tool: {
-    name: string;
-    description: string;
-    inputSchema?: Record<string, unknown>;
-    execute: (input: Record<string, unknown>) => Promise<unknown>;
-  }) => void;
+  registerTool?: (
+    tool: {
+      name: string;
+      description: string;
+      inputSchema?: Record<string, unknown>;
+      execute: (input: Record<string, unknown>) => Promise<unknown>;
+    },
+    options?: { signal?: AbortSignal },
+  ) => void;
 }
 
 export interface RegisterWebMcpOptions {
-  /** Explicit allowlist of action names to expose to the browser's `navigator.modelContext`. */
+  /** Explicit allowlist of action names to expose to the browser's `document.modelContext`. */
   include: readonly string[];
   /** Optional metadata overrides (otherwise fetched from `<baseUrl>`). */
   metadata?: readonly ActionMetadataSummary[];
   /** Optional base URL used when called without an explicit `ActionClient`. */
   baseUrl?: string;
+  /** Unregisters the tools when aborted, so they can be registered again. */
+  signal?: AbortSignal;
+}
+
+function getModelContext(): BrowserModelContext | undefined {
+  if (typeof document !== "undefined") {
+    const fromDocument = (
+      document as Document & { modelContext?: BrowserModelContext }
+    ).modelContext;
+    if (fromDocument) return fromDocument;
+  }
+  if (typeof navigator !== "undefined") {
+    return (navigator as Navigator & { modelContext?: BrowserModelContext })
+      .modelContext;
+  }
+  return undefined;
 }
 
 function isActionClient(value: unknown): value is ActionClient<unknown> {
@@ -29,8 +48,9 @@ function isActionClient(value: unknown): value is ActionClient<unknown> {
 }
 
 /**
- * Register selected actions with browser-embedded agents via `navigator.modelContext`
- * (WebMCP), executing under the user's live browser session.
+ * Register selected actions with browser-embedded agents via `document.modelContext`
+ * (WebMCP, with `navigator.modelContext` as a fallback), executing under the
+ * user's live browser session.
  */
 export async function registerWebMcpTools(
   options: RegisterWebMcpOptions,
@@ -56,12 +76,7 @@ export async function registerWebMcpTools<TRegistry>(
     throw new TypeError("registerWebMcpTools requires an options object.");
   }
 
-  if (typeof navigator === "undefined") {
-    return { registered: [] };
-  }
-  const modelContext = (
-    navigator as Navigator & { modelContext?: BrowserModelContext }
-  ).modelContext;
+  const modelContext = getModelContext();
   if (!modelContext?.registerTool) {
     return { registered: [] };
   }
@@ -80,14 +95,17 @@ export async function registerWebMcpTools<TRegistry>(
 
   for (const item of catalog) {
     if (!allow.has(item.name) || !item.mcpExposed) continue;
-    modelContext.registerTool({
-      name: item.name,
-      description: item.description,
-      execute: async (input) =>
-        client.call(item.name as never, input as never, {
-          method: item.httpMethod ?? "POST",
-        }),
-    });
+    modelContext.registerTool(
+      {
+        name: item.name,
+        description: item.description,
+        execute: async (input) =>
+          client.call(item.name as never, input as never, {
+            method: item.httpMethod ?? "POST",
+          }),
+      },
+      { signal: options.signal },
+    );
     registered.push(item.name);
   }
 
