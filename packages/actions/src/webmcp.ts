@@ -10,7 +10,7 @@ interface BrowserModelContext {
       execute: (input: Record<string, unknown>) => Promise<unknown>;
     },
     options?: { signal?: AbortSignal },
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 export interface RegisterWebMcpOptions {
@@ -92,10 +92,11 @@ export async function registerWebMcpTools<TRegistry>(
 
   const allow = new Set(options.include);
   const registered: string[] = [];
+  const pending: Array<Promise<unknown>> = [];
 
   for (const item of catalog) {
     if (!allow.has(item.name) || !item.mcpExposed) continue;
-    modelContext.registerTool(
+    const result = modelContext.registerTool(
       {
         name: item.name,
         description: item.description,
@@ -106,8 +107,16 @@ export async function registerWebMcpTools<TRegistry>(
       },
       { signal: options.signal },
     );
+    // Chrome's registerTool returns a promise. It rejects when the signal aborts before
+    // registration completes, which the caller asked for; any other rejection is reported.
+    pending.push(
+      Promise.resolve(result).catch((error: unknown) => {
+        if (!options.signal?.aborted) throw error;
+      }),
+    );
     registered.push(item.name);
   }
 
+  await Promise.all(pending);
   return { registered };
 }
